@@ -16,10 +16,11 @@ type runtimeOptions struct {
 	source sourceEngine
 	// tetherClient replaces the Tether client built from the substrate's
 	// endpoint (tests inject a fake); tetherNow replaces the session host clock.
-	tetherClient tetherhost.Client
-	tetherNow    func() time.Time
-	access       AccessChecker
-	pdp          *AccessPDP
+	tetherClient  tetherhost.Client
+	tetherNow     func() time.Time
+	access        AccessChecker
+	pdp           *AccessPDP
+	resolveSecret func(context.Context, string) ([]byte, error)
 }
 
 // WithTetherClient injects the Tether client in place of the one built from the
@@ -36,6 +37,11 @@ func WithTetherClock(now func() time.Time) Option {
 
 // Option configures New.
 type Option func(*runtimeOptions)
+
+// WithSecretResolver binds the framework resolver for workflow credentials.
+func WithSecretResolver(resolve func(context.Context, string) ([]byte, error)) Option {
+	return func(o *runtimeOptions) { o.resolveSecret = resolve }
+}
 
 // WithFires binds the activation service as the runner behind the framework
 // scheduler module (see RegisterScheduler).

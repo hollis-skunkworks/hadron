@@ -70,6 +70,20 @@ hadron workflow rerun <run> --from-node <node>
 
 Resume and signal payloads are typed values (type, inline data and provenance), not bare JSON; `waits` shows what a wait expects.
 
+## Reporting snapshots
+
+When the deployment enables `hadron.reporting`, workflows can use
+`openapi-reporting-read-rows` and `openapi-reporting-ingest-rows`.
+Both bind `path.table` to `snap_daily_source` or `snap_run` and
+`credential.bearer` to the operator-supplied secret reference.
+The read binds `query.limit` (required) and optional `query.source-prefix`,
+`query.from`, `query.to` and `query.status`.
+Ingest binds an object in `body` containing `run_id`, `dry_run` and `rows`.
+Bind a stable idempotency key in the ingest step's retry policy.
+The engine classifies ingest conservatively as a write. An unattended workflow
+that uses it needs an allow-list entry for the compiled plan.
+Inspect the returned `body_json` for rejected rows or read truncation.
+
 ## Where a workflow lives
 
 | Form | Reference | Who can use it |

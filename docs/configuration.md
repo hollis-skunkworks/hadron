@@ -53,8 +53,23 @@ Relative paths resolve against the directory you start `hadron` in, so use absol
 | `event_stream_limit` | the engine default | Concurrent event streams per principal |
 | `events.outbox` | `false` | Write an event-stream envelope in the same transaction as each state change, for a later relay. Nothing is sent anywhere |
 | `agent_substrates` | none | Where `agent_session` steps run; see [Operations](operations.md). With none, the `agent_session` kind refuses with a clear message |
+| `reporting` | none | Enables the reporting snapshot operations on a configured loopback port |
 
 An unknown key under `hadron:` is an error, not ignored.
+
+To enable reporting, set `hadron.reporting.port` and `hadron.reporting.secret_file`:
+
+```yaml
+hadron:
+  reporting:
+    port: 8996
+    secret_file: /absolute/path/to/reporting.key
+```
+
+The Substrate secrets module resolves the file on demand. A workflow passes
+`secret://hadron/reporting` as a typed secret reference. The generated read and
+ingest operations can reach only the two snapshot tables on the configured local
+reporting service.
 
 ## Other modules you will touch
 

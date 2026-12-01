@@ -28,6 +28,7 @@ type Config struct {
 	// AgentSubstrates are the places agent_session steps run; empty keeps
 	// agent_session@v1 gated.
 	AgentSubstrates map[string]agentsettings.Substrate
+	Reporting       *ReportingConfig
 }
 
 // defaultWorkflowWorkers applies when workers is unset.
@@ -93,6 +94,12 @@ func ConfigFromApp(app *module.App) (Config, error) {
 				}
 				c.EventOutbox = b
 			}
+		case "reporting":
+			var reporting ReportingConfig
+			if err := decodeConfig(v, &reporting); err != nil {
+				return c, fmt.Errorf("hadron.reporting: %w", err)
+			}
+			c.Reporting = &reporting
 		case "agent_substrates":
 			substrates, err := decodeAgentSubstrates(v)
 			if err != nil {
@@ -100,7 +107,7 @@ func ConfigFromApp(app *module.App) (Config, error) {
 			}
 			c.AgentSubstrates = substrates
 		default:
-			return c, fmt.Errorf("hadron.%s is not a known setting (known: data_dir, workers, event_stream_limit, events, agent_substrates)", key)
+			return c, fmt.Errorf("hadron.%s is not a known setting (known: data_dir, workers, event_stream_limit, events, agent_substrates, reporting)", key)
 		}
 	}
 	if err := agentsettings.Validate(c.AgentSubstrates); err != nil {
@@ -148,15 +155,19 @@ func wholeNumber(name string, v any) (int, error) {
 // decodeAgentSubstrates reads hadron.agent_substrates strictly: an unknown key
 // anywhere in the block is an error, not a setting that silently does nothing.
 func decodeAgentSubstrates(v any) (map[string]agentsettings.Substrate, error) {
-	raw, err := json.Marshal(v)
-	if err != nil {
-		return nil, fmt.Errorf("hadron.agent_substrates: %w", err)
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
 	var out map[string]agentsettings.Substrate
-	if err := dec.Decode(&out); err != nil {
+	if err := decodeConfig(v, &out); err != nil {
 		return nil, fmt.Errorf("hadron.agent_substrates: %w", err)
 	}
 	return out, nil
+}
+
+func decodeConfig(v, out any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	return dec.Decode(out)
 }
