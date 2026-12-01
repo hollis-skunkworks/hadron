@@ -73,9 +73,10 @@ Resume and signal payloads are typed values (type, inline data and provenance), 
 ## Reporting snapshots
 
 When the deployment enables `hadron.reporting`, workflows can use
-`openapi-reporting-read-rows` and `openapi-reporting-ingest-rows`.
-Both bind `path.table` to `snap_daily_source` or `snap_run` and
-`credential.bearer` to the operator-supplied secret reference.
+`openapi-reporting-read-rows` and `openapi-reporting-ingest-rows`. Set
+`kind_version: v1` on each reporting step.
+Both bind `path.table` to `snap_daily_source` or `snap_run`. Hadron supplies
+the credential from its deployment configuration.
 The read binds `query.limit` (required) and optional `query.source-prefix`,
 `query.from`, `query.to` and `query.status`.
 Ingest binds an object in `body` containing `run_id`, `dry_run` and `rows`.

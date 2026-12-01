@@ -538,7 +538,7 @@ func localWorkflowIdentity() hoststate.IdentityBinding {
 	checkedAt := time.Unix(1, 0).UTC()
 	capabilities := []string{
 		gateadapter.CapabilityGate, waitadapter.CapabilityMessage, waitadapter.CapabilityWait, capabilityWorkflowCall,
-		capabilityAgentSessionLaunch, capabilityAgentSessionObserve, capabilityAgentSessionCancel,
+		capabilityAgentSessionLaunch, capabilityAgentSessionObserve, capabilityAgentSessionCancel, reportingCapability,
 	}
 	sort.Strings(capabilities)
 	target := hoststate.ExecutionTarget{

@@ -66,8 +66,8 @@ hadron:
     secret_file: /absolute/path/to/reporting.key
 ```
 
-The Substrate secrets module resolves the file on demand. A workflow passes
-`secret://hadron/reporting` as a typed secret reference. The generated read and
+The Substrate secrets module resolves the file on demand. Hadron binds the
+credential to the operation. The generated read and
 ingest operations can reach only the two snapshot tables on the configured local
 reporting service.
 

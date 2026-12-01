@@ -4,9 +4,11 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/hollis-labs/libs/workflow/engine/adapters/generatedapi"
@@ -19,7 +21,36 @@ import (
 //go:embed reporting.openapi.yaml
 var reportingOpenAPI string
 
-const reportingCredential = "secret://hadron/reporting"
+const (
+	reportingCredential      = "secret://hadron/reporting"
+	reportingCredentialInput = "credential.bearer"
+	reportingCapability      = "reporting.snapshots"
+)
+
+type reportingKind struct {
+	*generatedapi.Kind
+	credential values.Value
+}
+
+func (k reportingKind) Spec() stepkind.StepKindSpec {
+	spec := k.Kind.Spec()
+	spec.Version = "v1"
+	delete(spec.InputSchema["properties"].(map[string]any), reportingCredentialInput)
+	required := spec.InputSchema["required"].([]any)
+	spec.InputSchema["required"] = slices.DeleteFunc(required, func(name any) bool {
+		return name == reportingCredentialInput
+	})
+	spec.RequiredCapabilities = []string{reportingCapability}
+	return spec
+}
+
+func (k reportingKind) Execute(ctx context.Context, prepared stepkind.PreparedInvocation) (stepkind.StepResult, error) {
+	inputs := make(values.ValueSet, len(prepared.Invocation.Inputs)+1)
+	maps.Copy(inputs, prepared.Invocation.Inputs)
+	inputs[reportingCredentialInput] = k.credential
+	prepared.Invocation.Inputs = inputs
+	return k.Kind.Execute(ctx, prepared)
+}
 
 type ReportingConfig struct {
 	Port       uint16 `json:"port"`
@@ -95,5 +126,16 @@ func reportingKinds(config *ReportingConfig, resolve func(context.Context, strin
 	if err != nil {
 		return nil, err
 	}
-	return family.Kinds(), nil
+	credential, err := values.NewSecretRef(reportingCredential, values.Metadata{
+		Producer:  values.Producer{Kind: "hadron", Reference: "reporting"},
+		MediaType: "application/json", Redaction: values.RedactionSecret, Retention: values.RetentionRun,
+	})
+	if err != nil {
+		return nil, err
+	}
+	kinds := family.Kinds()
+	for i, kind := range kinds {
+		kinds[i] = reportingKind{Kind: kind.(*generatedapi.Kind), credential: credential}
+	}
+	return kinds, nil
 }
