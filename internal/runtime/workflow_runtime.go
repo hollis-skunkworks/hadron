@@ -225,6 +225,11 @@ func New(store *persistence.Store, cfg Config, options ...Option) (*Runtime, err
 		agentLaunch = tetherAgentLaunchExpander{substrates: cfg.AgentSubstrates}
 		policyHooks = append(policyHooks, tetherAgentInputsPolicy(cfg.AgentSubstrates))
 	}
+	reporting, err := reportingKinds(cfg.Reporting, opts.resolveSecret)
+	if err != nil {
+		return nil, fmt.Errorf("configure reporting operations: %w", err)
+	}
+	kinds = append(kinds, reporting...)
 	compileKinds := stepkind.NewRegistry()
 	for _, kind := range kinds {
 		if registerErr := compileKinds.Register(kind); registerErr != nil {
@@ -243,6 +248,10 @@ func New(store *persistence.Store, cfg Config, options ...Option) (*Runtime, err
 		}
 	}
 	required := productionWorkflowKindBoundary(agentSessions != nil)
+	for _, kind := range reporting {
+		spec := kind.Spec()
+		required = append(required, appworkflow.KindRef{Name: spec.Name, Version: spec.Version})
+	}
 	stager := appworkflow.NewAuthoringSourceStager()
 	resolver, err := appworkflow.NewDefinitionResolver(appworkflow.DefinitionResolverOptions{
 		Roots: []string{workflowRoot}, FileAuthority: "local", FileTrustClass: "local",

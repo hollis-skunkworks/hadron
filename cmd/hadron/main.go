@@ -24,6 +24,7 @@ import (
 	"github.com/hollis-labs/substrate/modules/mcp"
 	"github.com/hollis-labs/substrate/modules/policy"
 	"github.com/hollis-labs/substrate/modules/scheduler"
+	"github.com/hollis-labs/substrate/modules/secrets"
 
 	libpolicy "github.com/hollis-labs/libs/security/policy"
 	"github.com/hollis-labs/libs/workflow/engine/graph"
@@ -110,7 +111,19 @@ func (h *hadron) startRuntime(ctx context.Context) (*runtime.Runtime, error) {
 	if db == nil {
 		return nil, errors.New("hadron: the database module is not started")
 	}
+	var resolveSecret func(context.Context, string) ([]byte, error)
+	if resolver := secrets.Resolver(h.app); resolver != nil {
+		resolveSecret = func(ctx context.Context, ref string) ([]byte, error) {
+			resolved, err := resolver.Resolve(ctx, ref)
+			if err != nil {
+				return nil, err
+			}
+			defer resolved.Secret.Zero()
+			return resolved.Secret.Bytes(), nil
+		}
+	}
 	rt, err := runtime.New(persistence.NewStore(db.DB()), cfg,
+		runtime.WithSecretResolver(resolveSecret),
 		runtime.WithFires(h.fires), runtime.WithSourceEngine(scheduler.Engine(h.app)),
 		runtime.WithAccessPDP(h.pdp), runtime.WithAccess(policyAccess(h.app)))
 	if err != nil {
