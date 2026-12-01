@@ -29,6 +29,7 @@ type Config struct {
 	// agent_session@v1 gated.
 	AgentSubstrates map[string]agentsettings.Substrate
 	Reporting       *ReportingConfig
+	PilotSources    *PilotSourceConfig
 }
 
 // defaultWorkflowWorkers applies when workers is unset.
@@ -94,6 +95,12 @@ func ConfigFromApp(app *module.App) (Config, error) {
 				}
 				c.EventOutbox = b
 			}
+		case "pilot_sources":
+			var sources PilotSourceConfig
+			if err := decodeConfig(v, &sources); err != nil {
+				return c, fmt.Errorf("hadron.pilot_sources: %w", err)
+			}
+			c.PilotSources = &sources
 		case "reporting":
 			var reporting ReportingConfig
 			if err := decodeConfig(v, &reporting); err != nil {
@@ -107,7 +114,7 @@ func ConfigFromApp(app *module.App) (Config, error) {
 			}
 			c.AgentSubstrates = substrates
 		default:
-			return c, fmt.Errorf("hadron.%s is not a known setting (known: data_dir, workers, event_stream_limit, events, agent_substrates, reporting)", key)
+			return c, fmt.Errorf("hadron.%s is not a known setting (known: data_dir, workers, event_stream_limit, events, agent_substrates, reporting, pilot_sources)", key)
 		}
 	}
 	if err := agentsettings.Validate(c.AgentSubstrates); err != nil {

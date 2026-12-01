@@ -1,0 +1,12 @@
+openapi: 3.1.0
+info:
+  title: Pilot source
+  version: "1"
+servers:
+  - url: PILOT_ORIGIN
+security:
+  - bearer: []
+components:
+  securitySchemes:
+    bearer: {type: http, scheme: bearer}
+paths:

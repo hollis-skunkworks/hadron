@@ -85,6 +85,19 @@ The engine classifies ingest conservatively as a write. An unattended workflow
 that uses it needs an allow-list entry for the compiled plan.
 Inspect the returned `body_json` for rejected rows or read truncation.
 
+### Daily capture sources
+
+| Kind (`kind_version: v1`) | Inputs | `result` |
+|---|---|---|
+| `openapi-pilot-github-read` | `query.q` with the pilot organization and merged UTC date, `query.per-page` set to 1 | `prs_merged`; incomplete searches fail |
+| `openapi-pilot-exo-read` | `query.since`, `query.until`, `query.limit`, optional integer `query.before` | Event counts by kind and a `next` cursor when another page exists |
+| `openapi-pilot-usage-read` | `query.since`, `query.until` | Account-level usage records projected to the fields the pilot needs |
+
+For GitHub, use `org:<org> is:pr is:merged merged:YYYY-MM-DD`. Exo and Usage
+Monitor require adjacent UTC midnights. Follow every Exo cursor before treating
+counts as complete. Source actions expose aggregate data and cursors through
+`result`.
+
 ## Where a workflow lives
 
 | Form | Reference | Who can use it |
