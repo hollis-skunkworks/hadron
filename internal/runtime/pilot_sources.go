@@ -5,10 +5,12 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +64,8 @@ func (p pilotReadPolicy) AuthorizeDestination(_ context.Context, req httpadapter
 
 type pilotReadKind struct {
 	reportingKind
-	source string
+	source   string
+	allPages bool
 }
 
 var mergedPRQuery = regexp.MustCompile(`^org:(hollis-labs|hollis-skunkworks|hollis-projects) is:pr is:merged merged:[0-9]{4}-[0-9]{2}-[0-9]{2}$`)
@@ -70,6 +73,14 @@ var mergedPRQuery = regexp.MustCompile(`^org:(hollis-labs|hollis-skunkworks|holl
 func (k pilotReadKind) Spec() stepkind.StepKindSpec {
 	spec := k.reportingKind.Spec()
 	spec.RequiredCapabilities = []string{pilotSourceCapability}
+	if k.allPages {
+		spec.Name = "openapi-pilot-exo-day"
+		properties := spec.InputSchema["properties"].(map[string]any)
+		delete(properties, "query.before")
+		delete(properties, "query.limit")
+		required := spec.InputSchema["required"].([]any)
+		spec.InputSchema["required"] = slices.DeleteFunc(required, func(name any) bool { return name == "query.limit" })
+	}
 	spec.OutputSchema = graph.Schema{
 		"type": "object", "additionalProperties": false,
 		"required": []any{"result"}, "properties": map[string]any{"result": map[string]any{"type": "object"}},
@@ -92,15 +103,22 @@ func (k pilotReadKind) Execute(ctx context.Context, prepared stepkind.PreparedIn
 			return stepkind.StepResult{}, &stepkind.ExecutionError{Code: "pilot_query_invalid", Message: "source window must be one UTC calendar day", Classification: stepkind.RetryPermanent}
 		}
 	}
-	result, err := k.reportingKind.Execute(ctx, prepared)
-	if err != nil {
-		return result, err
+	var result stepkind.StepResult
+	var resultBody map[string]any
+	var err error
+	if k.allPages {
+		resultBody, err = k.readExoDay(ctx, prepared)
+		result.Outcome = stepkind.StepCompleted
+	} else {
+		result, err = k.reportingKind.Execute(ctx, prepared)
+		if err == nil {
+			body, ok := result.Outputs[httpadapter.OutputBodyJSON].Inline.(map[string]any)
+			if !ok {
+				return stepkind.StepResult{}, pilotResponseError()
+			}
+			resultBody, err = pilotResult(k.source, body)
+		}
 	}
-	body, ok := result.Outputs[httpadapter.OutputBodyJSON].Inline.(map[string]any)
-	if !ok {
-		return stepkind.StepResult{}, pilotResponseError()
-	}
-	resultBody, err := pilotResult(k.source, body)
 	if err != nil {
 		return stepkind.StepResult{}, err
 	}
@@ -113,6 +131,59 @@ func (k pilotReadKind) Execute(ctx context.Context, prepared stepkind.PreparedIn
 	}
 	result.Outputs = values.ValueSet{"result": output}
 	return result, nil
+}
+
+// Fetch serial pages with the upstream cursor and keep only aggregate counts.
+// Any page error or a non-advancing cursor fails the entire UTC-day sample.
+func (k pilotReadKind) readExoDay(ctx context.Context, prepared stepkind.PreparedInvocation) (map[string]any, error) {
+	const maxPages = 20
+	const pageSize = 100
+	metadata := values.Metadata{
+		Producer:  values.Producer{Kind: "pilot-source", Reference: prepared.Invocation.Identity.NodeID},
+		MediaType: "application/json", Redaction: values.RedactionPrivate, Retention: values.RetentionRun,
+	}
+	limit, err := values.NewInline(pageSize, metadata)
+	if err != nil {
+		return nil, err
+	}
+	inputs := maps.Clone(prepared.Invocation.Inputs)
+	inputs["query.limit"] = limit
+	prepared.Invocation.Inputs = inputs
+	var lastCursor int64
+	total := 0
+	for page := 1; page <= maxPages; page++ {
+		result, err := k.reportingKind.Execute(ctx, prepared)
+		if err != nil {
+			return nil, err
+		}
+		body, ok := result.Outputs[httpadapter.OutputBodyJSON].Inline.(map[string]any)
+		if !ok {
+			return nil, pilotResponseError()
+		}
+		entries, ok := body["entries"].([]any)
+		if !ok || len(entries) > pageSize {
+			return nil, pilotResponseError()
+		}
+		total += len(entries)
+		if body["next"] == nil {
+			return map[string]any{"events": total, "pages": page}, nil
+		}
+		next, ok := body["next"].(json.Number)
+		if !ok {
+			return nil, pilotResponseError()
+		}
+		cursor, err := next.Int64()
+		if err != nil || cursor <= 0 || len(entries) == 0 || (page > 1 && cursor >= lastCursor) {
+			return nil, pilotResponseError()
+		}
+		lastCursor = cursor
+		value, err := values.NewInline(next, metadata)
+		if err != nil {
+			return nil, err
+		}
+		inputs["query.before"] = value
+	}
+	return nil, pilotResponseError()
 }
 
 func pilotResult(source string, body map[string]any) (map[string]any, error) {
@@ -223,7 +294,12 @@ func pilotSourceKinds(config *PilotSourceConfig, resolve func(context.Context, s
 			return nil, err
 		}
 		for _, kind := range family.Kinds() {
-			kinds = append(kinds, pilotReadKind{reportingKind: reportingKind{Kind: kind.(*generatedapi.Kind), credential: credential}, source: service.name})
+			operation := pilotReadKind{reportingKind: reportingKind{Kind: kind.(*generatedapi.Kind), credential: credential}, source: service.name}
+			kinds = append(kinds, operation)
+			if service.name == "exo" {
+				operation.allPages = true
+				kinds = append(kinds, operation)
+			}
 		}
 	}
 	return kinds, nil
