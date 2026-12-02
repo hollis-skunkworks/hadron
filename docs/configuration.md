@@ -54,6 +54,7 @@ Relative paths resolve against the directory you start `hadron` in, so use absol
 | `events.outbox` | `false` | Write an event-stream envelope in the same transaction as each state change, for a later relay. Nothing is sent anywhere |
 | `agent_substrates` | none | Where `agent_session` steps run; see [Operations](operations.md). With none, the `agent_session` kind refuses with a clear message |
 | `reporting` | none | Enables the reporting snapshot operations on a configured loopback port |
+| `pilot_sources` | none | Enables the GitHub, Exo and Usage Monitor daily-capture source operations |
 
 An unknown key under `hadron:` is an error, not ignored.
 
@@ -70,6 +71,22 @@ The Substrate secrets module resolves the file on demand. Hadron binds the
 credential to the operation. The generated read and
 ingest operations can reach only the two snapshot tables on the configured local
 reporting service.
+
+To enable the source operations, configure all five values:
+
+```yaml
+hadron:
+  pilot_sources:
+    github_ref: helper://hadron-github-credential/github.com/hadron-read
+    exo_port: 8470
+    exo_file: /absolute/path/to/exo.key
+    usage_port: 18083
+    usage_file: /absolute/path/to/usage-monitor.key
+```
+
+The Substrate secrets module resolves these credentials. Hadron limits their use
+to GitHub Search, the local Exo activity endpoint, and the local Usage Monitor
+summary endpoint.
 
 ## Other modules you will touch
 

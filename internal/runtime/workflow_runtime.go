@@ -229,7 +229,12 @@ func New(store *persistence.Store, cfg Config, options ...Option) (*Runtime, err
 	if err != nil {
 		return nil, fmt.Errorf("configure reporting operations: %w", err)
 	}
-	kinds = append(kinds, reporting...)
+	sources, err := pilotSourceKinds(cfg.PilotSources, opts.resolveSecret)
+	if err != nil {
+		return nil, fmt.Errorf("configure pilot source operations: %w", err)
+	}
+	extensions := append(reporting, sources...)
+	kinds = append(kinds, extensions...)
 	compileKinds := stepkind.NewRegistry()
 	for _, kind := range kinds {
 		if registerErr := compileKinds.Register(kind); registerErr != nil {
@@ -248,7 +253,7 @@ func New(store *persistence.Store, cfg Config, options ...Option) (*Runtime, err
 		}
 	}
 	required := productionWorkflowKindBoundary(agentSessions != nil)
-	for _, kind := range reporting {
+	for _, kind := range extensions {
 		spec := kind.Spec()
 		required = append(required, appworkflow.KindRef{Name: spec.Name, Version: spec.Version})
 	}
@@ -538,7 +543,7 @@ func localWorkflowIdentity() hoststate.IdentityBinding {
 	checkedAt := time.Unix(1, 0).UTC()
 	capabilities := []string{
 		gateadapter.CapabilityGate, waitadapter.CapabilityMessage, waitadapter.CapabilityWait, capabilityWorkflowCall,
-		capabilityAgentSessionLaunch, capabilityAgentSessionObserve, capabilityAgentSessionCancel, reportingCapability,
+		capabilityAgentSessionLaunch, capabilityAgentSessionObserve, capabilityAgentSessionCancel, reportingCapability, pilotSourceCapability,
 	}
 	sort.Strings(capabilities)
 	target := hoststate.ExecutionTarget{
