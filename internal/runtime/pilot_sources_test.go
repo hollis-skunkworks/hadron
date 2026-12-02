@@ -27,6 +27,10 @@ func TestPilotSourceOperationsProjectLiveResponses(t *testing.T) {
 		}
 		switch r.URL.Path {
 		case "/api/m/exo/activity":
+			if r.URL.Query().Get("before") == "42" {
+				_, _ = w.Write([]byte(`{"entries":[{"kind":"task.created"},{"kind":"task.completed"}]}`))
+				return
+			}
 			_, _ = w.Write([]byte(`{"entries":[{"kind":"task.completed","title":"omit this","data":{"private":"omit this"}}],"next":42}`))
 		case "/api/usage-monitor/v1/summary":
 			_, _ = w.Write([]byte(`{"totals":[{"account_id":"sample","events":1,"known_tokens":20,"known_cost_usd":1.02,"partial_events":0,"unpriced_events":0,"model":"omit this"}]}`))
@@ -42,7 +46,7 @@ func TestPilotSourceOperationsProjectLiveResponses(t *testing.T) {
 	}
 	resolve := func(context.Context, string) ([]byte, error) { return []byte("source-test"), nil }
 	kinds, err := pilotSourceKinds(config, resolve)
-	if err != nil || len(kinds) != 3 {
+	if err != nil || len(kinds) != 4 {
 		t.Fatalf("compose pilot sources: %d kinds, %v", len(kinds), err)
 	}
 	inline := func(input any) values.Value {
@@ -58,7 +62,7 @@ func TestPilotSourceOperationsProjectLiveResponses(t *testing.T) {
 	}
 	for _, raw := range kinds {
 		kind := raw.(pilotReadKind)
-		t.Run(kind.source, func(t *testing.T) {
+		t.Run(kind.Spec().Name, func(t *testing.T) {
 			inputs := values.ValueSet{
 				"query.since": inline("2026-11-30T00:00:00Z"),
 				"query.until": inline("2026-12-01T00:00:00Z"),
@@ -74,7 +78,9 @@ func TestPilotSourceOperationsProjectLiveResponses(t *testing.T) {
 				}
 				return
 			case "exo":
-				inputs["query.limit"] = inline(1)
+				if !kind.allPages {
+					inputs["query.limit"] = inline(1)
+				}
 			}
 			result, err := kind.Execute(t.Context(), stepkind.PreparedInvocation{Invocation: stepkind.Invocation{
 				Identity: stepkind.InvocationIdentity{RunID: "source-test", NodeID: "read", Attempt: 1},
@@ -84,7 +90,10 @@ func TestPilotSourceOperationsProjectLiveResponses(t *testing.T) {
 				t.Fatalf("read failed or returned raw outputs: %v", err)
 			}
 			out := result.Outputs["result"].Inline.(map[string]any)
-			if kind.source == "exo" && (out["next"] == nil || out["entries"] != nil) {
+			if kind.allPages && (out["events"] != json.Number("3") || out["pages"] != json.Number("2")) {
+				t.Fatalf("wrong paginated Exo totals: %#v", out)
+			}
+			if kind.source == "exo" && !kind.allPages && (out["next"] == nil || out["entries"] != nil) {
 				t.Fatalf("cursor missing or raw entries leaked: %#v", out)
 			}
 			if kind.source == "usage" && out["totals"].([]any)[0].(map[string]any)["model"] != nil {
