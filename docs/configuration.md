@@ -69,7 +69,7 @@ hadron:
 
 The Substrate secrets module resolves the file on demand. Hadron binds the
 credential to the operation. The generated read and
-ingest operations can reach only the two snapshot tables on the configured local
+ingest operations can reach the two snapshot tables and the fixed source queries on the configured local
 reporting service.
 
 To enable the source operations, configure all five values:

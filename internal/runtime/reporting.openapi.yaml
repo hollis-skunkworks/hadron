@@ -66,6 +66,57 @@ paths:
           content:
             application/json:
               schema: {type: object}
+  /v1/rows/evt_github_activity:
+    get:
+      operationId: github_day
+      parameters:
+        - name: source_prefix
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: ["github:hollis-labs", "github:hollis-skunkworks", "github:hollis-projects"]
+        - {name: from, in: query, required: true, schema: {type: string}}
+        - {name: to, in: query, required: true, schema: {type: string}}
+        - {name: limit, in: query, required: true, schema: {type: integer, minimum: 1, maximum: 10000}}
+      responses:
+        "200":
+          description: GitHub activity rows
+          content:
+            application/json:
+              schema: {type: object}
+  /v1/queries/q_llm_cost_daily:
+    get:
+      operationId: usage_day
+      parameters:
+        - {name: from, in: query, required: true, schema: {type: string}}
+        - {name: to, in: query, required: true, schema: {type: string}}
+        - name: source_prefix
+          in: query
+          required: true
+          schema: {type: string, enum: ["usage-monitor:events"]}
+        - {name: limit, in: query, required: true, schema: {type: integer, minimum: 1, maximum: 10000}}
+      responses:
+        "200":
+          description: Daily usage aggregates
+          content:
+            application/json:
+              schema: {type: object}
+  /v1/queries/v_ingest_watermark:
+    get:
+      operationId: github_watermark
+      parameters:
+        - name: source_prefix
+          in: query
+          required: true
+          schema: {type: string, enum: ["github:"]}
+        - {name: limit, in: query, required: true, schema: {type: integer, minimum: 1, maximum: 100}}
+      responses:
+        "200":
+          description: GitHub source watermarks
+          content:
+            application/json:
+              schema: {type: object}
 components:
   securitySchemes:
     bearer:
