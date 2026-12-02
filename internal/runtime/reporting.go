@@ -65,7 +65,12 @@ func (p reportingPolicy) allows(method, scheme, host, path string, port uint16) 
 	}
 	switch method {
 	case http.MethodGet:
-		return path == "/v1/rows/snap_daily_source" || path == "/v1/rows/snap_run"
+		switch path {
+		case "/v1/rows/snap_daily_source", "/v1/rows/snap_run", "/v1/rows/evt_github_activity",
+			"/v1/queries/q_llm_cost_daily", "/v1/queries/v_ingest_watermark":
+			return true
+		}
+		return false
 	case http.MethodPost:
 		return path == "/v1/ingest/snap_daily_source" || path == "/v1/ingest/snap_run"
 	default:
@@ -135,7 +140,13 @@ func reportingKinds(config *ReportingConfig, resolve func(context.Context, strin
 	}
 	kinds := family.Kinds()
 	for i, kind := range kinds {
-		kinds[i] = reportingKind{Kind: kind.(*generatedapi.Kind), credential: credential}
+		operation := reportingKind{Kind: kind.(*generatedapi.Kind), credential: credential}
+		switch operation.Description().OperationID {
+		case "github_day", "usage_day", "github_watermark":
+			kinds[i] = reportingSourceKind{reportingKind: operation}
+		default:
+			kinds[i] = operation
+		}
 	}
 	return kinds, nil
 }

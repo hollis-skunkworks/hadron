@@ -85,7 +85,22 @@ The engine classifies ingest conservatively as a write. An unattended workflow
 that uses it needs an allow-list entry for the compiled plan.
 Inspect the returned `body_json` for rejected rows or read truncation.
 
-### Daily capture sources
+### Reporting-backed daily capture
+
+These read operations use the same loopback reporting service and file credential
+as snapshot ingest. Pin `kind_version: v1` in workflow source.
+
+| Kind | Inputs | Result |
+|---|---|---|
+| `openapi-reporting-github-day` | `query.source-prefix` for one pilot org, adjacent UTC midnights in RFC3339 as `query.from` and `query.to`, and `query.limit` per hour | Commit and merged PR counts |
+| `openapi-reporting-usage-day` | Identical UTC dates as `query.from` and `query.to`, `query.source-prefix` set to `usage-monitor:events`, and `query.limit` | Event count and sums of reported input and output tokens, with counts of the aggregates that reported them |
+| `openapi-reporting-github-watermark` | `query.source-prefix` set to `github:` and `query.limit` | Latest observed UTC date by org |
+
+GitHub reads use bounded hourly requests and reject truncated pages. Boundary
+events count in the hour that starts at their timestamp. Workflows receive
+only projected data. Usage cost is available upstream as a decimal.
+
+### Direct source operations
 
 | Kind (`kind_version: v1`) | Inputs | `result` |
 |---|---|---|

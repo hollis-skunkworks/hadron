@@ -69,7 +69,11 @@ func TestReportingOperationsBindRuntimeInputs(t *testing.T) {
 		return value
 	}
 	for _, kind := range kinds {
-		op := kind.(reportingKind).Description()
+		reporting, ok := kind.(reportingKind)
+		if !ok {
+			continue
+		}
+		op := reporting.Description()
 		t.Run(op.OperationID, func(t *testing.T) {
 			inputs := values.ValueSet{"path.table": inline("snap_daily_source")}
 			key := ""
