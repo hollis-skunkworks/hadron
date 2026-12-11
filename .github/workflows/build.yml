@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: [self-hosted, Linux, X64, build-1]
+    runs-on: [self-hosted, build]
     steps:
       - uses: actions/checkout@v5
         with:
