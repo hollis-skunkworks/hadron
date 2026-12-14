@@ -12,6 +12,8 @@ import (
 	"github.com/hollis-labs/hadron/internal/appworkflow/hoststate"
 	"github.com/hollis-labs/hadron/internal/persistence"
 	"github.com/hollis-labs/hadron/internal/unattended"
+	gosched "github.com/hollis-labs/libs/core/util/scheduler"
+	"github.com/hollis-labs/libs/workflow/engine/graph"
 	workflowruntime "github.com/hollis-labs/libs/workflow/engine/runtime"
 )
 
@@ -242,5 +244,117 @@ func TestUnattendedAllowListMatchesExactDigestScopeAndExpiry(t *testing.T) {
 	}
 	if started.Run.Status != workflowruntime.RunRunning {
 		t.Fatalf("run status = %q", started.Run.Status)
+	}
+}
+
+type testSchedulerClock struct{ now func() time.Time }
+
+func (c testSchedulerClock) Now() time.Time                         { return c.now() }
+func (c testSchedulerClock) NewTicker(time.Duration) gosched.Ticker { return nopSchedulerTicker{} }
+
+type nopSchedulerTicker struct{}
+
+func (nopSchedulerTicker) C() <-chan time.Time { return nil }
+func (nopSchedulerTicker) Stop()               {}
+
+// A scheduled activation whose unattended allow-list entry is missing or
+// expired must not spin in a retry loop or leave a starting dispatch behind to
+// block subsequent scheduled runs under overlap=forbid.
+func TestScheduledActivationPolicyRefusalDoesNotRetryOrBlockOverlap(t *testing.T) {
+	fixture := newHostFixture(t, hoststate.PolicyConfirm, time.Hour, nil)
+	identity := testIdentityBinding("service:activation", "activation")
+	identity.Extension = map[string]string{"exposure_ref": "schedule-main"}
+	host := hostWithFixedIdentity(t, fixture, identity)
+	if err := host.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = host.Shutdown(context.Background()) })
+	activations, err := persistence.NewWorkflowActivationStore(fixture.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := fixture.now
+	clockNow := now
+	service := appworkflow.ActivationService{Host: host, Store: activations, Clock: appworkflow.ClockFunc(func() time.Time { return clockNow })}
+	reg := activationHostRegistration(t, fixture, identity, "daily-guarded")
+	reg.InputBindings = map[string]graph.Binding{"message": {Kind: graph.BindingLiteral, Literal: "scheduled"}}
+	reg.Source = hoststate.ActivationSource{
+		Kind:      hoststate.ActivationSourceSchedule,
+		Reference: "schedule-daily-guarded",
+		Config:    map[string]any{"cron": "*/5 * * * *"},
+	}
+	reg.Policy.Overlap = graph.OverlapForbid
+	// Zero retry policy: previously resulted in unlimited zero-backoff retries.
+	reg.Policy.Retry = hoststate.ActivationRetryPolicy{}
+	if _, _, err := service.Register(t.Context(), reg); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+
+	expired := now.Add(-time.Minute)
+	store, _ := writeAllowList(t, unattended.Entry{
+		ID: "ua-expired", PlanID: fixture.plan.ID, Digest: fixture.plan.Graph.Digest,
+		Scope: unattended.Scope{ActivationID: reg.ID}, ExpiresAt: &expired,
+		Reason: "pilot", AddedBy: "local:op", AddedAt: now.Add(-time.Hour),
+	})
+	fixture.setPolicy(allowListPolicy(store, func() time.Time { return clockNow }))
+
+	engine := gosched.New(activations, service,
+		gosched.WithClock(testSchedulerClock{now: func() time.Time { return clockNow }}),
+		gosched.WithClaimLease(hoststate.ActivationClaimLease),
+	)
+
+	tickCtx := authenticatedContext(t.Context(), "service:activation")
+	firstDue, err := gosched.NextRun("*/5 * * * *", reg.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clockNow = firstDue.Add(time.Second)
+	if err := engine.TickNow(tickCtx); err != nil {
+		t.Fatalf("first TickNow: %v", err)
+	}
+	// A second tick immediately after must NOT re-dispatch the refused fire.
+	clockNow = firstDue.Add(2 * time.Second)
+	if err := engine.TickNow(tickCtx); err != nil {
+		t.Fatalf("second TickNow: %v", err)
+	}
+
+	firstFireID := gosched.DeriveFireID(reg.ID, firstDue)
+	dispatch, err := activations.LoadActivationDispatch(t.Context(), firstFireID)
+	if err != nil {
+		t.Fatalf("LoadActivationDispatch: %v", err)
+	}
+	if dispatch.Status != hoststate.ActivationDispatchExhausted || dispatch.ReasonCode != "confirmation_required" || dispatch.Attempt != 1 {
+		t.Fatalf("refused dispatch = %#v, want exhausted/confirmation_required on attempt 1", dispatch)
+	}
+	dueAfter, err := activations.ListDueFires(t.Context(), firstDue.Add(time.Minute), 10)
+	if err != nil || len(dueAfter) != 0 {
+		t.Fatalf("due fires after policy refusal = %#v, %v; want none", dueAfter, err)
+	}
+
+	// Once the allow-list is restored, the next scheduled occurrence must start
+	// cleanly rather than failing with overlap_forbidden.
+	liveStore, _ := writeAllowList(t, unattended.Entry{
+		ID: "ua-live", PlanID: fixture.plan.ID, Digest: fixture.plan.Graph.Digest,
+		Scope:  unattended.Scope{ActivationID: reg.ID},
+		Reason: "permanent", AddedBy: "local:op", AddedAt: clockNow,
+	})
+	fixture.setPolicy(allowListPolicy(liveStore, func() time.Time { return clockNow }))
+
+	secondDue, err := gosched.NextRun("*/5 * * * *", firstDue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clockNow = secondDue.Add(time.Second)
+	if err := engine.TickNow(tickCtx); err != nil {
+		t.Fatalf("recovery TickNow: %v", err)
+	}
+	secondFireID := gosched.DeriveFireID(reg.ID, secondDue)
+	secondDispatch, err := activations.LoadActivationDispatch(t.Context(), secondFireID)
+	if err != nil {
+		t.Fatalf("LoadActivationDispatch(second): %v", err)
+	}
+	if secondDispatch.Status != hoststate.ActivationDispatchStarted {
+		t.Fatalf("recovery dispatch = %#v, want started (must not be blocked by overlap_forbidden)", secondDispatch)
 	}
 }

@@ -622,3 +622,60 @@ func TestWorkflowActivationStoreHonoursEngineClaimFence(t *testing.T) {
 		t.Fatalf("terminal fire lost after refused pruning: %#v, %v", retained, err)
 	}
 }
+
+func TestActivationZeroRetryPolicyDefaultsToBoundedBackoff(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "default-retry.db")
+	store, _ := openWorkflowStateTest(t, path)
+	adapter, err := NewWorkflowActivationStore(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg := workflowActivationFixture(t, "zero-retry", hoststate.ActivationSourceSchedule)
+	reg.Policy.Retry = hoststate.ActivationRetryPolicy{}
+	if _, _, err := adapter.RegisterActivation(t.Context(), reg); err != nil {
+		t.Fatalf("RegisterActivation: %v", err)
+	}
+	next, err := gosched.NextRun(reg.Source.Config["cron"].(string), reg.CreatedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	due, err := adapter.ListDueSchedules(t.Context(), next, 10)
+	if err != nil || len(due) != 1 {
+		t.Fatalf("ListDueSchedules = %#v, %v", due, err)
+	}
+	if due[0].Retry.MaxAttempts <= 0 || due[0].Retry.Backoff.InitialDelay <= 0 || due[0].Retry.Backoff.MaxDelay <= 0 {
+		t.Fatalf("registered zero retry policy = %#v, want bounded backoff", due[0].Retry)
+	}
+
+	// Legacy persisted schedule/fire rows holding raw zero retry_json must also
+	// be clamped to bounded backoff when read back.
+	zeroJSON := []byte(`{"max_attempts":0,"backoff":{"strategy":"","initial_delay":0,"max_delay":0}}`)
+	if _, err := adapter.db.ExecContext(t.Context(), `UPDATE workflow_activation_schedules SET retry_json = ? WHERE registration_id = ?`, zeroJSON, reg.ID); err != nil {
+		t.Fatal(err)
+	}
+	reloadedDue, err := adapter.ListDueSchedules(t.Context(), next, 10)
+	if err != nil || len(reloadedDue) != 1 {
+		t.Fatalf("ListDueSchedules(legacy) = %#v, %v", reloadedDue, err)
+	}
+	if reloadedDue[0].Retry.MaxAttempts <= 0 || reloadedDue[0].Retry.Backoff.InitialDelay <= 0 {
+		t.Fatalf("legacy zero schedule retry_json = %#v, want bounded backoff", reloadedDue[0].Retry)
+	}
+
+	fireID := gosched.DeriveFireID(reg.ID, next)
+	fire := gosched.Fire{ID: fireID, ScheduleID: reg.ID, ScheduledAt: next, Status: gosched.FirePending,
+		NextAttemptAt: next, Retry: reloadedDue[0].Retry, JobType: reloadedDue[0].JobType, Payload: reloadedDue[0].Payload}
+	if created, err := adapter.CreateFire(t.Context(), gosched.FireCreation{ScheduleID: reg.ID,
+		ExpectedNext: next, NextRun: next.Add(time.Minute), Fire: fire}); err != nil || !created {
+		t.Fatalf("CreateFire = %v, %v", created, err)
+	}
+	if _, err := adapter.db.ExecContext(t.Context(), `UPDATE workflow_activation_fires SET retry_json = ? WHERE fire_id = ?`, zeroJSON, fireID); err != nil {
+		t.Fatal(err)
+	}
+	reloadedFire, err := loadWorkflowActivationFire(t.Context(), adapter.db, fireID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloadedFire.Retry.MaxAttempts <= 0 || reloadedFire.Retry.Backoff.InitialDelay <= 0 {
+		t.Fatalf("legacy zero fire retry_json = %#v, want bounded backoff", reloadedFire.Retry)
+	}
+}
