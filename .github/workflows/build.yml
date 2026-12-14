@@ -18,8 +18,10 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-      - name: use the go.mod toolchain, not the box's system Go
-        run: echo "GOTOOLCHAIN=go$(awk '/^go /{print $2}' go.mod)" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: false
       - run: go vet ./...
       - run: go test ./...
       - name: cross-build (CGO off; SQLite is pure Go)
