@@ -575,6 +575,7 @@ ORDER BY s.next_run_at, s.registration_id LIMIT ?`, workflowTime(now.UTC()), wor
 		if err := decodeActivationJSON(retryJSON, &schedule.Retry); err != nil || schedule.Retry.Validate() != nil {
 			return nil, activationInvalid("stored activation retry policy is invalid")
 		}
+		schedule.Retry = normalizeSchedulerRetry(schedule.Retry)
 		schedule.Enabled, schedule.JobType, schedule.Payload = enabled != 0, "hadron.workflow.activation", append([]byte(nil), payload...)
 		result = append(result, schedule)
 	}
@@ -797,7 +798,11 @@ WHERE fire_id = ? AND status = ? AND attempt = ?`, transition.To, workflowOption
 			dispatch, dispatchErr := loadWorkflowActivationDispatch(ctx, query, fire.ID)
 			if dispatchErr == nil && dispatch.Status == hoststate.ActivationDispatchStarting {
 				priorGeneration := dispatch.Generation
-				dispatch.Status, dispatch.ReasonCode, dispatch.ObservedAt, dispatch.Generation = hoststate.ActivationDispatchExhausted, "attempts_exhausted", transition.At.UTC(), dispatch.Generation+1
+				dispatchReason := reason
+				if dispatchReason == "" {
+					dispatchReason = "attempts_exhausted"
+				}
+				dispatch.Status, dispatch.ReasonCode, dispatch.ObservedAt, dispatch.Generation = hoststate.ActivationDispatchExhausted, dispatchReason, transition.At.UTC(), dispatch.Generation+1
 				encoded, _ := encodeActivationJSON(dispatch)
 				updated, err := query.ExecContext(ctx, `UPDATE workflow_activation_dispatches SET status = ?, reason_code = ?, observed_at = ?, generation = ?, dispatch_json = ?
 WHERE fire_id = ? AND generation = ? AND status = ?`, dispatch.Status, dispatch.ReasonCode, workflowTime(dispatch.ObservedAt), dispatch.Generation,
@@ -874,6 +879,7 @@ next_attempt_at, claim_expires_at, COALESCE(last_error_code, ''), retry_json, jo
 	if err := decodeActivationJSON(retryJSON, &fire.Retry); err != nil || fire.Retry.Validate() != nil {
 		return fire, activationInvalid("stored activation fire retry policy is invalid")
 	}
+	fire.Retry = normalizeSchedulerRetry(fire.Retry)
 	return fire, nil
 }
 
@@ -1051,7 +1057,8 @@ func (s *WorkflowActivationStore) CompleteActivation(ctx context.Context, reques
 			result = current
 			return nil
 		}
-		if request.Status != hoststate.ActivationDispatchStarted || current.Status != hoststate.ActivationDispatchStarting ||
+		if (request.Status != hoststate.ActivationDispatchStarted && request.Status != hoststate.ActivationDispatchExhausted) ||
+			current.Status != hoststate.ActivationDispatchStarting ||
 			request.ExpectedGeneration != current.Generation || request.Attempt != current.Attempt || request.At.Before(current.ObservedAt) {
 			return workflowCAS("activation dispatch", request.ExpectedGeneration, current.Generation)
 		}
@@ -1071,7 +1078,11 @@ WHERE fire_id = ? AND generation = ? AND status = ?`, next.Status, workflowTime(
 			return workflowCAS("activation dispatch", request.ExpectedGeneration, current.Generation+1)
 		}
 		result = next
-		return appendWorkflowActivationEvent(ctx, query, next.RegistrationID, next.FireID, next.Attempt, "dispatch_started", next.ReasonCode, next.ObservedAt)
+		eventKind := "dispatch_started"
+		if next.Status == hoststate.ActivationDispatchExhausted {
+			eventKind = "dispatch_exhausted"
+		}
+		return appendWorkflowActivationEvent(ctx, query, next.RegistrationID, next.FireID, next.Attempt, eventKind, next.ReasonCode, next.ObservedAt)
 	})
 	return result, err
 }
@@ -1415,10 +1426,29 @@ func appendWorkflowActivationEvent(ctx context.Context, query workflowSQL, regis
 	return err
 }
 
+var defaultActivationRetryPolicy = gosched.RetryPolicy{
+	MaxAttempts: 5,
+	Backoff: gosched.BackoffPolicy{
+		Strategy:     gosched.BackoffExponential,
+		InitialDelay: 5 * time.Second,
+		MaxDelay:     5 * time.Minute,
+	},
+}
+
+func normalizeSchedulerRetry(retry gosched.RetryPolicy) gosched.RetryPolicy {
+	if retry.MaxAttempts <= 0 {
+		retry.MaxAttempts = defaultActivationRetryPolicy.MaxAttempts
+	}
+	if retry.Backoff.Strategy == "" || (retry.Backoff.Strategy != gosched.BackoffNone && retry.Backoff.InitialDelay <= 0) {
+		retry.Backoff = defaultActivationRetryPolicy.Backoff
+	}
+	return retry
+}
+
 func toSchedulerRetry(policy hoststate.ActivationRetryPolicy) gosched.RetryPolicy {
-	return gosched.RetryPolicy{MaxAttempts: policy.MaxAttempts, Backoff: gosched.BackoffPolicy{
+	return normalizeSchedulerRetry(gosched.RetryPolicy{MaxAttempts: policy.MaxAttempts, Backoff: gosched.BackoffPolicy{
 		Strategy: gosched.BackoffStrategy(policy.Strategy), InitialDelay: policy.Initial, MaxDelay: policy.Maximum,
-	}}
+	}})
 }
 
 func safeActivationReason(transition gosched.FireTransition) string {

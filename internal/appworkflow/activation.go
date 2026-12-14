@@ -91,7 +91,21 @@ func (s ActivationService) Enqueue(ctx context.Context, job gosched.Job) error {
 	if errors.Is(err, ErrActivationSkipped) {
 		return fmt.Errorf("activation skipped: %w", gosched.ErrDuplicateJob)
 	}
+	if reason := permanentActivationRefusalReason(err); reason != "" {
+		return fmt.Errorf("activation refused (%s): %w", reason, gosched.ErrDuplicateJob)
+	}
 	return err
+}
+
+func permanentActivationRefusalReason(err error) string {
+	switch {
+	case errors.Is(err, ErrConfirmationRequired):
+		return "confirmation_required"
+	case errors.Is(err, ErrPolicyDenied):
+		return "policy_denied"
+	default:
+		return ""
+	}
 }
 
 type ActivationStartRequest struct {
@@ -426,6 +440,8 @@ func (s ActivationService) activateExternal(ctx context.Context, request Externa
 		transition.To = gosched.FireSucceeded
 	} else if errors.Is(startErr, ErrActivationSkipped) {
 		transition.To, transition.Reason = gosched.FireSkipped, "activation_skipped"
+	} else if reason := permanentActivationRefusalReason(startErr); reason != "" {
+		transition.To, transition.Reason = gosched.FireExhausted, reason
 	} else if fire.Retry.Exhausted(fire.Attempt) {
 		transition.To, transition.Reason = gosched.FireExhausted, "maximum_attempts_reached"
 	} else {
@@ -589,6 +605,14 @@ func (s ActivationService) startLoadedActivation(ctx context.Context, request Ac
 		Activation: &hoststate.ActivationBinding{ActivationID: prepared.Registration.ID, IdempotencyKey: prepared.Dispatch.HostStartKey, OccurredAt: request.ScheduledAt.UTC()},
 	}, &expectedIdentity)
 	if err != nil {
+		if reason := permanentActivationRefusalReason(err); reason != "" {
+			if completed, completeErr := s.Store.CompleteActivation(context.WithoutCancel(ctx), hoststate.ActivationCompleteRequest{
+				FireID: request.FireID, ExpectedGeneration: prepared.Dispatch.Generation, Attempt: prepared.Dispatch.Attempt,
+				Status: hoststate.ActivationDispatchExhausted, ReasonCode: reason, At: request.ObservedAt.UTC(),
+			}); completeErr == nil {
+				prepared.Dispatch = completed
+			}
+		}
 		return ActivationStartResult{Dispatch: prepared.Dispatch, Start: start, Outcome: prepared.Outcome}, err
 	}
 	completed, err := s.Store.CompleteActivation(context.WithoutCancel(ctx), hoststate.ActivationCompleteRequest{
